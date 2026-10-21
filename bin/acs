@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+case "$(uname -s 2>/dev/null || echo "")" in
+  MINGW* | MSYS* | CYGWIN* | Windows_NT)
+    ;;
+  *)
+    if [ "${OS:-}" != "Windows_NT" ]; then
+      echo "Error: 'acs' requires Windows (ConPTY API) and is not supported on this platform." >&2
+      exit 1
+    fi
+    ;;
+esac
+
+SOURCE="${BASH_SOURCE[0]}"
+while [ -h "$SOURCE" ]; do
+  DIR="$(cd -P "$(dirname "$SOURCE")" >/dev/null 2>&1 && pwd)"
+  SOURCE="$(readlink "$SOURCE")"
+  [[ $SOURCE != /* ]] && SOURCE="$DIR/$SOURCE"
+done
+SCRIPT_DIR="$(cd -P "$(dirname "$SOURCE")" >/dev/null 2>&1 && pwd)"
+AUTO_CLI_DIR="$SCRIPT_DIR/../src/auto-cli"
+EXE_PATH="$AUTO_CLI_DIR/bin/acs.exe"
+
+if [ ! -f "$EXE_PATH" ]; then
+  if ! command -v go >/dev/null 2>&1; then
+    echo "Error: Go toolchain not found. Install Go via mise first: mise use -g go" >&2
+    exit 1
+  fi
+  mkdir -p "$AUTO_CLI_DIR/bin"
+  (cd "$AUTO_CLI_DIR" && go build -o "bin/acs.exe" ./cmd/acs)
+fi
+
+exec "$EXE_PATH" "$@"

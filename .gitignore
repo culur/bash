@@ -52,7 +52,8 @@ __MACOSX/
 .file
 .disk_label*
 lost+found
-.HFS+ Private Directory Data[]
+.HFS+ Private Directory Data[
+]
 
 # Directories potentially created on remote AFP share
 .AppleDB
@@ -482,3 +483,6 @@ __marimo__/
 #! ----- ----- ----- ----- ----- Custom ----- ----- ----- ----- ----- !#
 # Custom repository-specific ignore rules and patterns
 configs/git-accounts.json
+src/auto-cli/bin/
+*.exe
+*.exe~

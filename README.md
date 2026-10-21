@@ -19,6 +19,7 @@
 | **`ai-usage`** | Standalone CLI | ✅ | ❌ | `tmux`, `python 3`, POSIX `termios`/`tty`. **macOS/Linux only.** |
 | **`agy-usage`** | Standalone CLI | ✅ | ❌ | `tmux`, `python 3`. **macOS/Linux only (Deprecated).** |
 | **`tscale`** | Standalone CLI | ✅ | ❌ | Tailscale CLI + Microsoft GSA integration for macOS `launchd`. **macOS only.** |
+| **`ac` / `acs`** | Standalone CLI | ❌ | ✅ | `go >= 1.24`, Windows ConPTY API. Auto-Enter wrapper for CLI/AI tools. **Windows only.** |
 
 ---
 
@@ -32,7 +33,8 @@
 > # Install runtimes via mise (Both macOS & Windows)
 > mise use -g uv
 > mise use -g node@lts   # (optional, for code formatting tools)
-> mise use -g pnpm       # (optional, for package management)
+> mise use -g pnpm
+> mise use -g go         # (Windows: required to build ac & acs)       # (optional, for package management)
 > ```
 >
 > Only use system package managers for OS-level utilities that are not managed by `mise` (e.g. `git`, `bash`, `gum`, `tmux`). Use **Homebrew** on macOS. On Windows, install with **Scoop** first; use **WinGet** only when Scoop cannot be used.
@@ -48,6 +50,7 @@ mise use -g uv
 # (Optional) For Prettier/JavaScript formatting
 mise use -g node@lts
 mise use -g pnpm
+mise use -g go         # (Windows: required to build ac & acs)
 ```
 
 ### 2. System Utilities (via OS Package Managers)
@@ -381,6 +384,29 @@ Controls Tailscale CLI daemon and inspects VPN status on macOS. See [src/tailsca
 
 ---
 
+### 12. `ac` & `acs` (`auto-cli`)
+
+> [!WARNING]
+> **Windows only:** Built in Go using the native Windows ConPTY API (`github.com/charmbracelet/x/conpty`).
+
+A pair of ultra-fast Windows terminal wrapper CLIs that automatically send `Enter` after 1 second of terminal idle time:
+
+- **`ac` (Auto-CLI):** Infinite `Enter` loop until manually paused.
+- **`acs` (Auto-CLI-Stop):** Automatically stops (`🟢 DONE`) after `MAX_ENTER_COUNT` retries (configurable via `.env`) and sends a Windows Toast notification.
+
+Both commands are automatically compiled on first run via the `bin/ac*` wrappers. See [src/auto-cli/README.md](./src/auto-cli/README.md) for full documentation and configuration options.
+
+- **Examples:**
+
+  ```powershell
+  ac                     # Open cmd.exe with infinite auto-enter
+  ac --ps                # Open PowerShell with infinite auto-enter
+  acs agy                # Run agy with auto-stop and Windows Toast notification
+  acs --no-noti agy      # Run agy with auto-stop (without notification)
+  ```
+
+---
+
 ## 📦 Installation & Setup
 
 ### Step 1: Clone the Repository
@@ -445,7 +471,7 @@ Choose your operating system below:
 
 On Windows, Git subcommands require a two-part setup:
 
-1. **Add `bin/` to User `PATH`**: Makes standalone and cross-platform CLIs `clean-git` (`clean-git.cmd`), `git-r` (`git-r.cmd`/`git-r.ps1`), `git-acc` (`git-acc.cmd`/`git-acc.ps1`), and `git-reacc` (`git-reacc.cmd`/`git-reacc.ps1`) available globally in PowerShell and CMD.
+1. **Add `bin/` to User `PATH`**: Makes standalone and cross-platform CLIs `clean-git` (`clean-git.cmd`), `git-r` (`git-r.cmd`/`git-r.ps1`), `git-acc` (`git-acc.cmd`/`git-acc.ps1`), `git-reacc` (`git-reacc.cmd`/`git-reacc.ps1`), and `ac` / `acs` (`ac.cmd`/`ac.ps1`, `acs.cmd`/`acs.ps1`) available globally in PowerShell and CMD.
 2. **Register Global Git Aliases**: In Git on Windows, repository symlinks in `bin/` are checked out as plain text files, causing `cannot spawn: Exec format error` if executed via PATH directly. Using Git Aliases with `!bash "..."` tells Git for Windows to execute the `.sh` scripts using Git's bundled MSYS2 GNU Bash (v5.x), seamlessly integrating with `gum.exe`.
 
 Run the following commands in **PowerShell** (replace `C:/code/repo-culur/bash` with your actual repository path):
@@ -489,6 +515,10 @@ git init-config -h
 git r -h
 git acc -h
 git reacc -h
+
+# 3. Test Auto-CLI (Windows)
+ac --help
+acs --help
 ```
 
 ---
