@@ -125,7 +125,7 @@ Interactively select files from a specific commit or range of commits to pull th
   - `-h, --help`: Show help message.
 
 - **How it works:**
-  1. Checks for staged or uncommitted changes, stashing them if necessary.
+  1. Checks for staged or uncommitted changes, stashing unstaged and untracked work if necessary. The stash is tracked by SHA, dropped only after the final integrity check passes, and kept (with a `git stash apply <sha>` hint) if it cannot be restored.
   2. Displays an interactive menu using `gum` to let you select which files to pull out from the target commit (or commit range).
   3. Extracts the selected files and places them as uncommitted changes in your working tree.
   4. Automatically rebases history to rewrite the commits as if the selected files were never part of them.
@@ -157,7 +157,7 @@ Interactively select one or multiple commits from history, preview their accumul
   - `-h, --help`: Show help message.
 
 - **How it works:**
-  1. Checks for staged, unstaged, or untracked changes, creates a working tree integrity snapshot, and stashes uncommitted work to keep the repository clean during rebase.
+  1. Checks for staged, unstaged, or untracked changes, creates a working tree integrity snapshot, and stashes uncommitted work to keep the repository clean during rebase. The stash is tracked by SHA (older stashes are never touched), dropped only after the integrity check passes, and kept with a `git stash apply <sha>` hint if it cannot be restored.
   2. Displays an interactive menu using `gum` allowing you to multi-select $n$ commits to move.
   3. Displays a summary of total accumulated file changes across only the selected commits.
   4. Prompts you to pick a single target commit (from the recent commits minus the selected ones) to insert the moved commits after.
@@ -293,7 +293,7 @@ Interactively rewrite commit committer (and optionally author) identity across a
   - **Seamless `git acc` Integration:** Automatically loads profiles from `configs/git-accounts.json` with fallback to current Git identity or custom manual input.
   - **Flexible Rewrite Scope:** Choose between rewriting **Committer only** (preserving original author and author timestamp) or **Both Author & Committer** (updating both author and committer identities).
   - **Preserves Author Timestamp:** When updating author identity, uses `--author` to ensure the original author timestamp (`GIT_AUTHOR_DATE`) remains 100% unchanged.
-  - **Protects Working Tree State:** Safely stashes uncommitted staged, unstaged, and untracked changes before rewriting, and flawlessly restores index separation (`--index`) upon completion.
+  - **Protects Working Tree State:** Safely stashes uncommitted staged, unstaged, and untracked changes before rewriting, and restores index separation (`--index`) upon completion. The stash is tracked by SHA so older stashes are never touched; if it cannot be applied, it is kept and its SHA is printed.
   - **Clean & Safe Rollback:** Tracks `ORIGINAL_HEAD` in memory with automated trap handlers for clean rollback if canceled (`Ctrl+C`) or failed—leaving zero leftover backup branches in your repository.
   - **Preserves Merge Structure:** Automatically passes `--rebase-merges` if the commit range contains merge commits.
 

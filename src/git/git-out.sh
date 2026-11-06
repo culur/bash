@@ -211,11 +211,41 @@ if ! gum confirm "Are you sure you want to pick out these files and rewrite the 
   exit 0
 fi
 
+# Stash unstaged and untracked changes; tracked by SHA (see preconditions.sh).
 has_unstaged=0
-if ! git diff --quiet; then
+restore_failed=0
+stash_save "git-out temp stash"
+if [ -n "$STASH_SHA" ]; then
   has_unstaged=1
-  git stash push -q -u -m "git-out temp stash"
 fi
+
+# Restore the temp stash. Always returns 0; check $restore_failed.
+#   drop        (default) apply, then drop the stash only if the apply succeeded
+#   after_reset re-apply after `git reset --hard`, then drop on success
+restore_unstaged() {
+  [ "$has_unstaged" -eq 1 ] || return 0
+  local applied=0
+  if [ "${1:-drop}" = "after_reset" ]; then
+    if stash_reapply_after_reset; then applied=1; fi
+  else
+    if stash_apply_saved; then applied=1; fi
+  fi
+  if [ "$applied" -eq 1 ]; then
+    stash_drop_saved || true
+  else
+    restore_failed=1
+    stash_report_kept
+  fi
+  has_unstaged=0
+}
+
+revert_message() {
+  if [ "$restore_failed" -eq 0 ]; then
+    gum style --foreground 82 "Reverted to original state."
+  else
+    gum style --foreground 196 "Reverted commits; working changes are kept in the stash shown above."
+  fi
+}
 
 echo "Starting rebase process..."
 export GIT_SEQUENCE_EDITOR="sed -i.bak 's/^pick /edit /g'"
@@ -224,11 +254,8 @@ git rebase -i ${rebase_base} > /dev/null 2>&1 || true
 if ! test -d "$(git rev-parse --git-path rebase-merge 2> /dev/null)"; then
   echo ""
   gum style --foreground 196 --bold "Error: Failed to start rebase process!"
-  if [ "$has_unstaged" -eq 1 ]; then
-    git stash apply -q > /dev/null 2>&1 || true
-    git stash drop -q > /dev/null 2>&1 || true
-  fi
-  gum style --foreground 82 "Reverted to original state."
+  restore_unstaged
+  revert_message
   exit 1
 fi
 
@@ -288,13 +315,10 @@ while test -d "$(git rev-parse --git-path rebase-merge 2> /dev/null)"; do
 
     if [ "$other_conflicts" -eq 1 ]; then
       git rebase --abort > /dev/null 2>&1 || true
-      if [ "$has_unstaged" -eq 1 ]; then
-        git stash apply -q > /dev/null 2>&1 || true
-        git stash drop -q > /dev/null 2>&1 || true
-      fi
+      restore_unstaged
       echo ""
       gum style --foreground 196 --bold "Error: Conflict detected in non-selected files! Rebase aborted."
-      gum style --foreground 82 "Reverted to original state."
+      revert_message
       exit 1
     else
       for f in $unmerged; do
@@ -322,8 +346,9 @@ for file in "${selected_files_array[@]}"; do
   fi
 done
 
-if [ "$has_unstaged" -eq 1 ]; then
-  git stash apply --index -q > /dev/null 2>&1 || git stash apply -q > /dev/null 2>&1 || true
+# Apply without dropping: the stash is the only safe copy until the integrity check passes.
+if ! stash_apply_saved; then
+  echo "Warning: applying the temporary stash failed; checking file states..." >&2
 fi
 
 TEMP_INDEX=$(mktemp)
@@ -333,9 +358,8 @@ FINAL_WORKTREE_TREE=$(GIT_INDEX_FILE=$TEMP_INDEX git write-tree)
 rm -f "$TEMP_INDEX"
 
 if [ "$ORIGINAL_WORKTREE_TREE" = "$FINAL_WORKTREE_TREE" ]; then
-  if [ "$has_unstaged" -eq 1 ]; then
-    git stash drop -q > /dev/null 2>&1 || true
-  fi
+  stash_drop_saved || true
+  has_unstaged=0
   echo ""
   gum style --foreground 82 "Success! Commit history has been rewritten."
   echo "Picked-out files are now Staged. Original unstaged files remain Unstaged."
@@ -346,10 +370,7 @@ else
   git diff-tree -r --name-status "$ORIGINAL_WORKTREE_TREE" "$FINAL_WORKTREE_TREE" | sed 's/^/  /'
   echo ""
   git reset --hard "$ORIGINAL_HEAD" > /dev/null
-  if [ "$has_unstaged" -eq 1 ]; then
-    git stash apply -q > /dev/null 2>&1 || true
-    git stash drop -q > /dev/null 2>&1 || true
-  fi
-  gum style --foreground 82 "Reverted to original state."
+  restore_unstaged after_reset
+  revert_message
   exit 1
 fi

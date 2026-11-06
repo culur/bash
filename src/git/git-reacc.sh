@@ -88,21 +88,36 @@ original_tree="$(git rev-parse HEAD^{tree})"
 
 # Working tree state handling
 has_working_changes=false
+restore_failed=false
 if [ -n "$(git status --porcelain)" ]; then
-  has_working_changes=true
   gum style --foreground 33 "📦 Stashing uncommitted working tree changes (staged, unstaged, untracked)..."
-  git stash push --include-untracked -q -m "git-reacc temp stash: $(date +%Y%m%d-%H%M%S)"
+  stash_save "git-reacc temp stash: $(date +%Y%m%d-%H%M%S)"
+  if [ -n "$STASH_SHA" ]; then
+    has_working_changes=true
+  fi
 fi
 
 had_working_changes="$has_working_changes"
 
+# Restore the stash created above (by SHA). Drops it only after a successful
+# apply; otherwise keeps it and tells the user. Always returns 0 so callers
+# under `set -e` keep control; check $restore_failed for the outcome.
+# Pass "after_reset" when the working tree was just reset with `git reset --hard`.
 restore_working_tree() {
   if [ "$has_working_changes" = true ]; then
     echo "Restoring working tree changes (staged and unstaged)..."
-    if ! git stash apply --index -q > /dev/null 2>&1; then
-      git stash apply -q > /dev/null 2>&1 || true
+    local applied=false
+    if [ "${1:-}" = "after_reset" ]; then
+      if stash_reapply_after_reset; then applied=true; fi
+    else
+      if stash_apply_saved; then applied=true; fi
     fi
-    git stash drop -q > /dev/null 2>&1 || true
+    if [ "$applied" = true ]; then
+      stash_drop_saved || true
+    else
+      restore_failed=true
+      stash_report_kept
+    fi
     has_working_changes=false
   fi
 }
@@ -114,8 +129,12 @@ cleanup_on_failure() {
     gum style --foreground 196 --bold "Operation interrupted or failed! Rolling back..." >&2
     git rebase --abort > /dev/null 2>&1 || true
     git reset --hard "$original_head" > /dev/null 2>&1 || true
-    restore_working_tree
-    gum style --foreground 82 "Successfully restored original state. No changes were lost."
+    restore_working_tree after_reset
+    if [ "$restore_failed" = true ]; then
+      gum style --foreground 196 "Rolled back commits, but working changes are still in the stash shown above." >&2
+    else
+      gum style --foreground 82 "Successfully restored original state. No changes were lost."
+    fi
   fi
 }
 trap cleanup_on_failure EXIT INT TERM
@@ -393,6 +412,9 @@ gum style \
   --bold \
   "$success_card"
 
-if [ "$had_working_changes" = true ]; then
+if [ "$restore_failed" = true ]; then
+  gum style --foreground 196 "  📦 Working tree: changes could not be restored automatically; they are kept in the stash shown above." >&2
+  exit 1
+elif [ "$had_working_changes" = true ]; then
   gum style --foreground 82 "  📦 Working tree: Staged, unstaged, and untracked changes restored."
 fi

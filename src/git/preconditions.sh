@@ -63,3 +63,70 @@ ensure_not_detached_head() {
     exit 1
   fi
 }
+
+# --- Safe stash helpers -------------------------------------------------------
+# Stash entries are tracked by commit SHA, never by position (stash@{0}), so a
+# push that records nothing can never cause an older user stash to be applied
+# or dropped. Call these helpers inside `if` so `set -e` does not abort midway.
+
+STASH_SHA=""
+
+# Stash tracked, staged and untracked changes. Sets STASH_SHA to the new entry,
+# or to "" when git recorded nothing (e.g. only a submodule is dirty).
+stash_save() {
+  local msg="$1" before after
+  STASH_SHA=""
+  before="$(git rev-parse -q --verify refs/stash || true)"
+  git stash push -q --include-untracked -m "$msg" || return
+  after="$(git rev-parse -q --verify refs/stash || true)"
+  if [ -n "$after" ] && [ "$after" != "$before" ]; then
+    STASH_SHA="$after"
+  fi
+}
+
+# Apply the saved stash (restoring the index when possible). Never drops it.
+# Returns non-zero when the apply failed; the stash entry stays intact.
+stash_apply_saved() {
+  [ -n "$STASH_SHA" ] || return 0
+  git stash apply --index -q "$STASH_SHA" 2> /dev/null && return 0
+  git stash apply -q "$STASH_SHA"
+}
+
+# Drop the saved stash entry, located by SHA. No-op when it is not in the list.
+stash_drop_saved() {
+  [ -n "$STASH_SHA" ] || return 0
+  local i=0 sha
+  while IFS= read -r sha; do
+    if [ "$sha" = "$STASH_SHA" ]; then
+      git stash drop -q "stash@{$i}" || return
+      STASH_SHA=""
+      return 0
+    fi
+    i=$((i + 1))
+  done < <(git stash list --format=%H)
+  STASH_SHA=""
+}
+
+# Re-apply the saved stash after `git reset --hard`. Untracked files restored by
+# an earlier apply survive the reset and would make the apply fail, so remove
+# the paths stored in the stash's untracked tree first (their content is safe
+# inside the stash).
+stash_reapply_after_reset() {
+  [ -n "$STASH_SHA" ] || return 0
+  if git rev-parse -q --verify "${STASH_SHA}^3" > /dev/null; then
+    local top path
+    top="$(git rev-parse --show-toplevel)"
+    while IFS= read -r -d '' path; do
+      rm -f -- "${top}/${path}"
+    done < <(git ls-tree -r -z --name-only "${STASH_SHA}^3")
+  fi
+  stash_apply_saved
+}
+
+# Tell the user where their changes are when they could not be restored.
+stash_report_kept() {
+  [ -n "$STASH_SHA" ] || return 0
+  echo "Warning: could not restore your working changes automatically." >&2
+  echo "They are kept in stash ${STASH_SHA}." >&2
+  echo "Restore them manually with: git stash apply ${STASH_SHA}" >&2
+}

@@ -80,15 +80,32 @@ ORIGINAL_WORKTREE_TREE=$(GIT_INDEX_FILE=$TEMP_INDEX git write-tree)
 rm -f "$TEMP_INDEX"
 
 has_working_changes=0
+restore_failed=0
 if [ -n "$(git status --porcelain)" ]; then
-  has_working_changes=1
-  git stash push -u -q -m "git-move temp stash"
+  stash_save "git-move temp stash"
+  if [ -n "$STASH_SHA" ]; then
+    has_working_changes=1
+  fi
 fi
 
+# Restore the stash created above (by SHA). Always returns 0; check $restore_failed.
+#   drop        (default) apply, then drop the stash only if the apply succeeded
+#   keep        apply but keep the stash (caller drops it after verification)
+#   after_reset re-apply after `git reset --hard`, then drop on success
 restore_working_files() {
-  if [ "$has_working_changes" -eq 1 ]; then
-    git stash apply --index -q > /dev/null 2>&1 || git stash apply -q > /dev/null 2>&1 || true
-    git stash drop -q > /dev/null 2>&1 || true
+  [ "$has_working_changes" -eq 1 ] || return 0
+  local mode="${1:-drop}" applied=0
+  if [ "$mode" = "after_reset" ]; then
+    if stash_reapply_after_reset; then applied=1; fi
+  else
+    if stash_apply_saved; then applied=1; fi
+  fi
+  if [ "$applied" -eq 0 ]; then
+    restore_failed=1
+    stash_report_kept
+    has_working_changes=0
+  elif [ "$mode" != "keep" ]; then
+    stash_drop_saved || true
     has_working_changes=0
   fi
 }
@@ -191,7 +208,7 @@ fi
 echo "Starting rebase to move commit(s)..."
 
 tmp_editor=$(mktemp)
-trap 'rm -f "$tmp_editor"' EXIT
+trap 'rm -f "$tmp_editor"; if [ "$has_working_changes" -eq 1 ]; then stash_report_kept; fi' EXIT
 
 cat << 'PYEOF' > "$tmp_editor"
 import sys, subprocess
@@ -259,11 +276,16 @@ if ! git rebase -i "${rebase_base}" > /dev/null 2>&1; then
   echo ""
   gum style --foreground 196 --bold "Error: Conflict detected during rebase! Rebase aborted."
   restore_working_files
-  gum style --foreground 82 "Reverted to original state (staged and unstaged files preserved)."
+  if [ "$restore_failed" -eq 0 ]; then
+    gum style --foreground 82 "Reverted to original state (staged and unstaged files preserved)."
+  fi
   exit 1
 fi
 
-restore_working_files
+# Apply without dropping: the stash is the only safe copy until the integrity check passes.
+if ! stash_apply_saved; then
+  echo "Warning: applying the temporary stash failed; checking file states..." >&2
+fi
 
 TEMP_INDEX=$(mktemp)
 GIT_INDEX_FILE=$TEMP_INDEX git read-tree HEAD
@@ -273,12 +295,20 @@ rm -f "$TEMP_INDEX"
 
 if [ "$ORIGINAL_WORKTREE_TREE" = "$FINAL_WORKTREE_TREE" ]; then
   echo ""
+  if [ "$has_working_changes" -eq 1 ]; then
+    stash_drop_saved || true
+    has_working_changes=0
+  fi
   gum style --foreground 82 "Success! Selected commit(s) moved successfully."
 else
   echo ""
   gum style --foreground 196 --bold "Error: Final file states deviate from the original state!"
   git reset --hard "$ORIGINAL_HEAD" > /dev/null
-  restore_working_files
-  gum style --foreground 82 "Reverted to original state."
+  restore_working_files after_reset
+  if [ "$restore_failed" -eq 0 ]; then
+    gum style --foreground 82 "Reverted to original state."
+  else
+    gum style --foreground 196 "Reverted commits; working changes are kept in the stash shown above."
+  fi
   exit 1
 fi
