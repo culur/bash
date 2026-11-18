@@ -20,6 +20,7 @@
 | **`agy-usage`** | Standalone CLI | ✅ | ❌ | `tmux`, `python 3`. **macOS/Linux only (Deprecated).** |
 | **`tscale`** | Standalone CLI | ✅ | ❌ | Tailscale CLI + Microsoft GSA integration for macOS `launchd`. **macOS only.** |
 | **`ac` / `acs`** | Standalone CLI | ❌ | ✅ | `go >= 1.24`, Windows ConPTY API. Auto-Enter wrapper for CLI/AI tools. **Windows only.** |
+| **`change-proxy`** | Standalone CLI | ❌ | ✅ | `python >= 3.10` or `uv`. Switch proxy profiles (User env + Windows system proxy). **Windows only** (`env bash` works anywhere).
 
 ---
 
@@ -404,6 +405,48 @@ Both commands are automatically compiled on first run via the `bin/ac*` wrappers
   acs agy                # Run agy with auto-stop and Windows Toast notification
   acs --no-noti agy      # Run agy with auto-stop (without notification)
   ```
+
+---
+
+### 13. `change-proxy`
+
+> **Platform Support:** ❌ macOS · ✅ Windows (via `change-proxy.ps1`, `change-proxy.cmd`, or Git Bash `change-proxy`)
+
+Switch between proxy profiles (e.g. office proxy vs. direct) in one command. Writes `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY` to the Windows **User** scope, optionally syncs the Windows system proxy (WinINET `ProxyEnable` / `ProxyServer` / `ProxyOverride`), and updates the current PowerShell or cmd session.
+
+- **Key Highlights:**
+  - **Profiles in JSON:** Stored in `configs/proxies.json` (gitignored). On first run, the current User proxy settings are imported as profile `default`.
+  - **Built-in `none` profile:** Removes the proxy env vars and turns off the Windows system proxy (only when some profile uses `system_proxy`).
+  - **Liveness check:** Tests the proxy with a 2-second TCP connect before switching, and asks before applying a dead proxy (`--force` skips the prompt).
+  - **`NO_PROXY` → `ProxyOverride`:** `.corp.com` becomes `*.corp.com`, `192.168.0.0/16` becomes `192.168.*` (IPv4 /8, /16, /24, /32 only), and loopback hosts become `<local>`. Set `system_override` to write the value by hand.
+  - **Current session refresh:** The `.ps1` / `.cmd` wrappers apply the new values to the calling shell. Git Bash cannot be updated by a child process: run `eval "$(change-proxy env bash)"` or open a new terminal.
+
+- **Limitation:** Already running processes (VS Code, Claude desktop, MCP servers, other terminals) keep their old environment. Close and reopen them to pick up the new proxy.
+
+- **Profile schema (`configs/proxies.json`):**
+
+  ```json
+  [
+    {
+      "name": "office",
+      "http_proxy": "http://10.0.0.1:3128",
+      "https_proxy": "http://10.0.0.1:3128",
+      "no_proxy": ["localhost", "127.0.0.1", "::1", ".corp.com", "192.168.0.0/16"],
+      "system_proxy": true
+    }
+  ]
+  ```
+
+  `https_proxy` defaults to `http_proxy`. `system_proxy: false` leaves the Windows system proxy untouched.
+
+- **Options:**
+  - `change-proxy`: List profiles (same as `-l`).
+  - `change-proxy <profile>`: Apply a profile (`change-proxy none` to go direct).
+  - `-l, --list`: List profiles and mark the active one.
+  - `-c, --current`: Show User env, session env, Windows system proxy, and liveness.
+  - `-t, --test [profile]`: TCP-test the active (or given) proxy. Exit code 1 if dead.
+  - `-f, --force`: Apply even if the proxy does not respond.
+  - `env <pwsh|cmd|bash> [profile]`: Print set-commands for the active (or given) profile, e.g. `eval "$(change-proxy env bash)"`.
 
 ---
 

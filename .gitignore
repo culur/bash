@@ -483,6 +483,7 @@ __marimo__/
 #! ----- ----- ----- ----- ----- Custom ----- ----- ----- ----- ----- !#
 # Custom repository-specific ignore rules and patterns
 configs/git-accounts.json
+configs/proxies.json
 src/auto-cli/bin/
 *.exe
 *.exe~
