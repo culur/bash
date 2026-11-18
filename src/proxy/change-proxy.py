@@ -13,6 +13,7 @@ import contextlib
 import ipaddress
 import json
 import os
+import shutil
 import socket
 import sys
 import time
@@ -85,6 +86,10 @@ def normalize_profile(item: dict[str, Any]) -> dict[str, Any]:
         "no_proxy": no_proxy,
         "system_proxy": bool(item.get("system_proxy", False)),
         "system_override": str(item.get("system_override") or "").strip(),
+        "ssh_proxy_hosts": [
+            str(x).strip() for x in item.get("ssh_proxy_hosts") or [] if str(x).strip()
+        ],
+        "ssh_proxy_command": str(item.get("ssh_proxy_command") or "").strip(),
     }
 
 
@@ -135,8 +140,9 @@ def save_profiles(profiles: list[dict[str, Any]]) -> None:
             "no_proxy": p["no_proxy"],
             "system_proxy": p["system_proxy"],
         }
-        if p.get("system_override"):
-            entry["system_override"] = p["system_override"]
+        for key in ("system_override", "ssh_proxy_hosts", "ssh_proxy_command"):
+            if p.get(key):
+                entry[key] = p[key]
         out.append(entry)
     tmp_file = PROXIES_FILE.with_suffix(".tmp")
     with open(tmp_file, "w", encoding="utf-8") as f:
@@ -378,6 +384,124 @@ def write_system_proxy(
 # --------------------------------------------------------------------------- #
 # Shell output
 # --------------------------------------------------------------------------- #
+# --------------------------------------------------------------------------- #
+# ~/.ssh/config managed block
+# --------------------------------------------------------------------------- #
+SSH_CONFIG = Path.home() / ".ssh" / "config"
+SSH_BACKUP = SSH_CONFIG.with_name("config.bak-change-proxy")
+SSH_BEGIN = "# >>> change-proxy (managed, do not edit) >>>"
+SSH_END = "# <<< change-proxy <<<"
+
+
+def find_connect() -> str:
+    """Locate Git for Windows' connect.exe as an absolute forward-slash path.
+
+    An absolute path works for both Git's ssh (runs ProxyCommand via sh) and
+    Windows OpenSSH (does not have Git's bin dirs on PATH).
+    """
+    candidates: list[Path] = []
+    found = shutil.which("connect")
+    if found:
+        candidates.append(Path(found))
+    git = shutil.which("git")
+    if git:
+        root = Path(git).resolve().parent.parent  # <Git>/cmd/git.exe -> <Git>
+        candidates += [
+            root / "mingw64" / "bin" / "connect.exe",
+            root / "usr" / "bin" / "connect.exe",
+        ]
+    for c in candidates:
+        if c.exists():
+            return c.resolve().as_posix()
+    raise ProxyError(
+        "Không tìm thấy connect.exe (Git for Windows). Đặt 'ssh_proxy_command' trong profile."
+    )
+
+
+def ssh_proxy_command(profile: dict[str, Any]) -> str:
+    if profile["ssh_proxy_command"]:
+        return profile["ssh_proxy_command"]
+    hp = proxy_host_port(profile["http_proxy"] or profile["https_proxy"])
+    if not hp:
+        raise ProxyError(
+            f"Profile '{profile['name']}': cần http_proxy để tạo ProxyCommand cho SSH."
+        )
+    return f'"{find_connect()}" -H {hp[0]}:{hp[1]} %h %p'
+
+
+def _split_ssh_config(text: str) -> tuple[str, str | None]:
+    """Return (text without managed block, managed block body or None)."""
+    lines = text.splitlines(keepends=True)
+    try:
+        start = next(i for i, ln in enumerate(lines) if ln.strip() == SSH_BEGIN)
+        end = next(
+            i for i in range(start + 1, len(lines)) if lines[i].strip() == SSH_END
+        )
+    except StopIteration:
+        return text, None
+    body = "".join(lines[start + 1 : end])
+    rest = lines[:start] + lines[end + 1 :]
+    # Drop the blank separator line we add after the block.
+    if start < len(rest) and not rest[start].strip():
+        del rest[start]
+    return "".join(rest), body
+
+
+def read_ssh_block() -> str | None:
+    if not SSH_CONFIG.exists():
+        return None
+    return _split_ssh_config(SSH_CONFIG.read_text(encoding="utf-8-sig"))[1]
+
+
+def write_ssh_block(hosts: list[str], command: str | None) -> str:
+    """Insert/replace (command set) or remove (command None) the managed block.
+
+    Writes in place (no rename) so the file keeps its ACL; Windows OpenSSH
+    refuses a config whose permissions were loosened.
+    """
+    raw = SSH_CONFIG.read_bytes() if SSH_CONFIG.exists() else b""
+    bom = raw.startswith(b"\xef\xbb\xbf")
+    text = raw.decode("utf-8-sig")
+    eol = "\r\n" if "\r\n" in text else "\n"
+    rest, old = _split_ssh_config(text)
+
+    if command is None:
+        if old is None:
+            return "không đổi"
+        new_text = rest
+        note = "đã gỡ khối proxy"
+    else:
+        block = [
+            SSH_BEGIN,
+            f"Match host {','.join(hosts)}",
+            f"    ProxyCommand {command}",
+            SSH_END,
+            "",
+        ]
+        new_text = eol.join(block) + eol + rest
+        note = f"proxy cho {', '.join(hosts)}"
+        if new_text == text:
+            return f"{note} (không đổi)"
+
+    SSH_CONFIG.parent.mkdir(parents=True, exist_ok=True)
+    if raw:
+        SSH_BACKUP.write_bytes(raw)
+    with open(SSH_CONFIG, "wb") as f:
+        f.write((b"\xef\xbb\xbf" if bom else b"") + new_text.encode("utf-8"))
+    return note
+
+
+def sync_ssh(profile: dict[str, Any], profiles: list[dict[str, Any]]) -> str:
+    if profile["name"] != NONE_PROFILE and profile["ssh_proxy_hosts"]:
+        if not (profile["http_proxy"] or profile["ssh_proxy_command"]):
+            return write_ssh_block([], None)
+        return write_ssh_block(profile["ssh_proxy_hosts"], ssh_proxy_command(profile))
+    # Profile without SSH hosts (or 'none'): remove our block if any profile manages SSH.
+    if any(p["ssh_proxy_hosts"] for p in profiles) or read_ssh_block() is not None:
+        return write_ssh_block([], None)
+    return "không đổi"
+
+
 def env_lines(values: dict[str, str], shell: str) -> list[str]:
     lines: list[str] = []
     for k, v in values.items():
@@ -460,6 +584,13 @@ def cmd_current() -> None:
         print(f"  ProxyEnable  = {inet['enabled']}")
         print(f"  ProxyServer  = {fmt(inet['server'])}")
         print(f"  ProxyOverride= {fmt(inet['override'])}")
+    block = read_ssh_block()
+    print(f"\n{BOLD}SSH config{RESET} ({SSH_CONFIG}):")
+    if block is None:
+        print(f"  {DIM}(không có khối change-proxy){RESET}")
+    else:
+        for ln in block.splitlines():
+            print(f"  {ln}")
     url = user["HTTPS_PROXY"] or user["HTTP_PROXY"]
     if url:
         alive, detail = test_proxy(url)
@@ -544,12 +675,14 @@ def cmd_apply(name: str, force: bool) -> int:
             write_system_proxy(False)
             sys_note = "tắt (ProxyEnable=0)"
 
+    ssh_note = sync_ssh(profile, profiles)
     session_updated = write_session_file(values)
 
     print(f"{BOLD_GREEN}✔ Đã chuyển sang profile '{profile['name']}'.{RESET}")
     for k in ENV_KEYS:
         print(f"  {k:<12}= {fmt(values[k])}")
     print(f"  {'System proxy':<12}: {sys_note}")
+    print(f"  {'SSH config':<12}: {ssh_note}")
     print()
     if session_updated:
         print(f"{DIM}Session shell hiện tại đã được cập nhật.{RESET}")

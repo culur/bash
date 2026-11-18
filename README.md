@@ -420,6 +420,7 @@ Switch between proxy profiles (e.g. office proxy vs. direct) in one command. Wri
   - **Liveness check:** Tests the proxy with a 2-second TCP connect before switching, and asks before applying a dead proxy (`--force` skips the prompt).
   - **`NO_PROXY` → `ProxyOverride`:** `.corp.com` becomes `*.corp.com`, `192.168.0.0/16` becomes `192.168.*` (IPv4 /8, /16, /24, /32 only), and loopback hosts become `<local>`. Set `system_override` to write the value by hand.
   - **Current session refresh:** The `.ps1` / `.cmd` wrappers apply the new values to the calling shell. Git Bash cannot be updated by a child process: run `eval "$(change-proxy env bash)"` or open a new terminal.
+  - **SSH through the proxy:** For hosts listed in `ssh_proxy_hosts`, a managed `Match host ... ProxyCommand` block is written at the top of `~/.ssh/config` (between `# >>> change-proxy` markers) using an absolute path to Git for Windows' `connect.exe`, so both Git's `ssh` and Windows OpenSSH use it. Switching to a profile without `ssh_proxy_hosts` (or `none`) removes the block. The file is rewritten in place to keep its ACL, and the previous version is saved to `~/.ssh/config.bak-change-proxy`.
 
 - **Limitation:** Already running processes (VS Code, Claude desktop, MCP servers, other terminals) keep their old environment. Close and reopen them to pick up the new proxy.
 
@@ -432,18 +433,19 @@ Switch between proxy profiles (e.g. office proxy vs. direct) in one command. Wri
       "http_proxy": "http://10.0.0.1:3128",
       "https_proxy": "http://10.0.0.1:3128",
       "no_proxy": ["localhost", "127.0.0.1", "::1", ".corp.com", "192.168.0.0/16"],
-      "system_proxy": true
+      "system_proxy": true,
+      "ssh_proxy_hosts": ["github.com", "ssh.dev.azure.com"]
     }
   ]
   ```
 
-  `https_proxy` defaults to `http_proxy`. `system_proxy: false` leaves the Windows system proxy untouched.
+  `https_proxy` defaults to `http_proxy`. `system_proxy: false` leaves the Windows system proxy untouched. `ssh_proxy_command` overrides the generated SSH `ProxyCommand`.
 
 - **Options:**
   - `change-proxy`: List profiles (same as `-l`).
   - `change-proxy <profile>`: Apply a profile (`change-proxy none` to go direct).
   - `-l, --list`: List profiles and mark the active one.
-  - `-c, --current`: Show User env, session env, Windows system proxy, and liveness.
+  - `-c, --current`: Show User env, session env, Windows system proxy, the managed SSH block, and liveness.
   - `-t, --test [profile]`: TCP-test the active (or given) proxy. Exit code 1 if dead.
   - `-f, --force`: Apply even if the proxy does not respond.
   - `env <pwsh|cmd|bash> [profile]`: Print set-commands for the active (or given) profile, e.g. `eval "$(change-proxy env bash)"`.
