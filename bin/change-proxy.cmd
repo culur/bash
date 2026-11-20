@@ -5,14 +5,15 @@ set "CHANGE_PROXY_SESSION_FILE=%TEMP%\change-proxy-%RANDOM%%RANDOM%.cmd"
 set "CHANGE_PROXY_SESSION_SHELL=cmd"
 set "CP_RC=1"
 
-where uv >nul 2>nul
-if %ERRORLEVEL% equ 0 (
-  uv run "%~dp0..\src\proxy\change-proxy.py" %*
-  goto :done
-)
+rem Plain python first: uv run may try to sync the project over a broken proxy.
 where python >nul 2>nul
 if %ERRORLEVEL% equ 0 (
   python "%~dp0..\src\proxy\change-proxy.py" %*
+  goto :done
+)
+where uv >nul 2>nul
+if %ERRORLEVEL% equ 0 (
+  uv run --no-project "%~dp0..\src\proxy\change-proxy.py" %*
   goto :done
 )
 echo Error: Neither uv nor python was found on your system. >&2

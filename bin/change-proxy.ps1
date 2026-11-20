@@ -7,10 +7,11 @@ $env:CHANGE_PROXY_SESSION_FILE = $SessionFile
 $env:CHANGE_PROXY_SESSION_SHELL = "pwsh"
 
 try {
-    if (Get-Command uv -ErrorAction SilentlyContinue) {
-        uv run "$ScriptPath" @args
-    } elseif (Get-Command python -ErrorAction SilentlyContinue) {
+    # Plain python first: uv run may try to sync the project over a broken proxy.
+    if (Get-Command python -ErrorAction SilentlyContinue) {
         python "$ScriptPath" @args
+    } elseif (Get-Command uv -ErrorAction SilentlyContinue) {
+        uv run --no-project "$ScriptPath" @args
     } else {
         Write-Error "Neither uv nor python was found on your system."
         exit 1

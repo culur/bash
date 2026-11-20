@@ -2,12 +2,14 @@
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PY_SCRIPT="$SCRIPT_DIR/../src/proxy/change-proxy.py"
 
-if command -v uv >/dev/null 2>&1; then
-  exec uv run "$PY_SCRIPT" "$@"
+# Plain python first: stdlib only, and `uv run` in this repo may try to sync the
+# project over the network, which is broken exactly when the proxy is wrong.
+if command -v python >/dev/null 2>&1; then
+  exec python "$PY_SCRIPT" "$@"
 elif command -v python3 >/dev/null 2>&1; then
   exec python3 "$PY_SCRIPT" "$@"
-elif command -v python >/dev/null 2>&1; then
-  exec python "$PY_SCRIPT" "$@"
+elif command -v uv >/dev/null 2>&1; then
+  exec uv run --no-project "$PY_SCRIPT" "$@"
 else
   echo "Error: Neither uv nor python was found on your system." >&2
   exit 1
