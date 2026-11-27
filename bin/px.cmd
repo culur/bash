@@ -1,19 +1,19 @@
 @echo off
 setlocal
 rem The Python child cannot change this sessions env; it writes set-commands here instead.
-set "CHANGE_PROXY_SESSION_FILE=%TEMP%\change-proxy-%RANDOM%%RANDOM%.cmd"
+set "CHANGE_PROXY_SESSION_FILE=%TEMP%\px-%RANDOM%%RANDOM%.cmd"
 set "CHANGE_PROXY_SESSION_SHELL=cmd"
 set "CP_RC=1"
 
 rem Plain python first: uv run may try to sync the project over a broken proxy.
 where python >nul 2>nul
 if %ERRORLEVEL% equ 0 (
-  python "%~dp0..\src\proxy\change-proxy.py" %*
+  python "%~dp0..\src\proxy\px.py" %*
   goto :done
 )
 where uv >nul 2>nul
 if %ERRORLEVEL% equ 0 (
-  uv run --no-project "%~dp0..\src\proxy\change-proxy.py" %*
+  uv run --no-project "%~dp0..\src\proxy\px.py" %*
   goto :done
 )
 echo Error: Neither uv nor python was found on your system. >&2

@@ -20,7 +20,7 @@
 | **`agy-usage`** | Standalone CLI | ✅ | ❌ | `tmux`, `python 3`. **macOS/Linux only (Deprecated).** |
 | **`tscale`** | Standalone CLI | ✅ | ❌ | Tailscale CLI + Microsoft GSA integration for macOS `launchd`. **macOS only.** |
 | **`ac` / `acs`** | Standalone CLI | ❌ | ✅ | `go >= 1.24`, Windows ConPTY API. Auto-Enter wrapper for CLI/AI tools. **Windows only.** |
-| **`change-proxy`** | Standalone CLI | ❌ | ✅ | `python >= 3.10` or `uv`. Switch proxy profiles (User env + SSH), diagnose Claude Desktop's MSIX proxy. **Windows only** (`env bash` works anywhere).
+| **`px`** | Standalone CLI | ❌ | ✅ | `python >= 3.10` or `uv`. Switch proxy profiles (User env + SSH), diagnose Claude Desktop's MSIX proxy. **Windows only** (`env bash` works anywhere).
 
 ---
 
@@ -408,27 +408,27 @@ Both commands are automatically compiled on first run via the `bin/ac*` wrappers
 
 ---
 
-### 13. `change-proxy`
+### 13. `px`
 
-> **Platform Support:** ❌ macOS · ✅ Windows (via `change-proxy.ps1`, `change-proxy.cmd`, or Git Bash `change-proxy`)
+> **Platform Support:** ❌ macOS · ✅ Windows (via `px.ps1`, `px.cmd`, or Git Bash `px`)
 
 Switch between proxy profiles (e.g. office proxy vs. direct) in one command. Writes `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY` to the Windows **User** scope, manages an SSH `ProxyCommand` file, and updates the current PowerShell or cmd session.
 
-> **It never writes the Windows system proxy (WinINET).** An earlier version did, while running inside a Claude Desktop session. The values got frozen in Claude Desktop's private MSIX registry hive, and the app lost its connection even after the proxy was turned off in Settings, `inetcpl`, or by a reboot. Change the system proxy in **Settings > Network & internet > Proxy** (`Start-Process ms-settings:network-proxy`). `change-proxy` only reads it and warns when it disagrees with the profile.
+> **It never writes the Windows system proxy (WinINET).** An earlier version did, while running inside a Claude Desktop session. The values got frozen in Claude Desktop's private MSIX registry hive, and the app lost its connection even after the proxy was turned off in Settings, `inetcpl`, or by a reboot. Change the system proxy in **Settings > Network & internet > Proxy** (`Start-Process ms-settings:network-proxy`). `px` only reads it and warns when it disagrees with the profile.
 
 - **Key Highlights:**
-  - **Profiles in JSON:** Stored in `configs/proxies.json` (gitignored). `change-proxy init` imports the current User proxy settings as profile `default`. Read-only commands never create the file.
+  - **Profiles in JSON:** Stored in `configs/proxies.json` (gitignored). `px init` imports the current User proxy settings as profile `default`. Read-only commands never create the file.
   - **Built-in `none` profile:** Removes the proxy env vars and the SSH proxy.
   - **Preflight, then write:** Validation, `connect.exe` lookup, and the reachability check all run before anything is written. The proxy is tested with a real `CONNECT github.com:443` (a proxy that answers `502`/`407` counts as failed). `none` tests a direct connection first. A failed check asks before applying (`--force` skips the prompt).
-  - **Snapshot, rollback, undo:** The previous state is saved to `%LOCALAPPDATA%\change-proxy\snapshots` (last 10) before each apply. If a step fails, the steps already written are rolled back. `change-proxy undo` restores the latest snapshot.
+  - **Snapshot, rollback, undo:** The previous state is saved to `%LOCALAPPDATA%\change-proxy\snapshots` (last 10) before each apply. If a step fails, the steps already written are rolled back. `px undo` restores the latest snapshot.
   - **Blocked in AI agent shells:** State-changing commands refuse to run when `CLAUDECODE` / `CLAUDE_CODE_ENTRYPOINT` is set, because switching the proxy cuts the agent's own connection. Run them yourself in Windows Terminal.
-  - **SSH through the proxy:** `change-proxy ssh-setup` adds `Include config.d/change-proxy.conf` to the top of `~/.ssh/config` once (and migrates the old inline block). After that, profiles with `ssh_proxy_hosts` write `Match host ... ProxyCommand` to `~/.ssh/config.d/change-proxy.conf` using an absolute path to Git for Windows' `connect.exe`, so both Git's `ssh` and Windows OpenSSH use it. OpenSSH restores the scope after an `Include`, so the block cannot leak into your own config.
+  - **SSH through the proxy:** `px ssh-setup` adds `Include config.d/px.conf` to the top of `~/.ssh/config` once (and migrates the old `change-proxy` inline block, `Include` line and file). After that, profiles with `ssh_proxy_hosts` write `Match host ... ProxyCommand` to `~/.ssh/config.d/px.conf` using an absolute path to Git for Windows' `connect.exe`, so both Git's `ssh` and Windows OpenSSH use it. OpenSSH restores the scope after an `Include`, so the block cannot leak into your own config.
   - **`doctor` for Claude Desktop:** Compares the real `HKCU` system proxy with what Claude Desktop sees inside its MSIX package. `doctor --fix-msix` (Claude Desktop closed, with confirmation and a JSON backup) removes the shadowed values inside the package.
-  - **Current session refresh:** The `.ps1` / `.cmd` wrappers apply the new values to the calling shell. Git Bash cannot be updated by a child process: run `eval "$(change-proxy env bash)"` or open a new terminal.
+  - **Current session refresh:** The `.ps1` / `.cmd` wrappers apply the new values to the calling shell. Git Bash cannot be updated by a child process: run `eval "$(px env bash)"` or open a new terminal.
 
 - **Limitation:** Already running processes (VS Code, Claude desktop, MCP servers, other terminals) keep their old environment. Close and reopen them to pick up the new proxy.
 
-- **Proxy channels per tool:** Which tool reads the proxy from where (User env, SSH, Claude Desktop flags, system proxy) and what is not covered: [docs/change-proxy-channels.md](docs/change-proxy-channels.md).
+- **Proxy channels per tool:** Which tool reads the proxy from where (User env, SSH, Claude Desktop flags, system proxy) and what is not covered: [docs/px-channels.md](docs/px-channels.md).
 
 - **Profile schema (`configs/proxies.json`):**
 
@@ -439,17 +439,16 @@ Switch between proxy profiles (e.g. office proxy vs. direct) in one command. Wri
       "http_proxy": "http://10.0.0.1:3128",
       "https_proxy": "http://10.0.0.1:3128",
       "no_proxy": ["localhost", "127.0.0.1", "::1", ".corp.com", "192.168.0.0/16"],
-      "system_proxy": true,
       "ssh_proxy_hosts": ["github.com", "ssh.dev.azure.com"]
     }
   ]
   ```
 
-  `https_proxy` defaults to `http_proxy` and must use `http://`. `system_proxy` is only a hint: apply warns when the Windows system proxy is off while the profile expects it on. `ssh_proxy_command` overrides the generated SSH `ProxyCommand`.
+  `https_proxy` defaults to `http_proxy` and must use `http://`. `ssh_proxy_command` overrides the generated SSH `ProxyCommand`. `px set` never reads or changes the Windows system proxy; for Edge through the proxy, use a shortcut with `--proxy-server`.
 
 - **Options:**
-  - `change-proxy`: List profiles (same as `-l`).
-  - `change-proxy <profile>`: Apply a profile (`change-proxy none` to go direct).
+  - `px`: List profiles (same as `-l`).
+  - `px set <profile>`: Apply a profile (`px set none` to go direct).
   - `-l, --list`: List profiles and mark the one matching both User env and the SSH file.
   - `-c, --current`: Show User env, session env, Windows system proxy (read-only), the SSH file, and liveness.
   - `-t, --test [profile]`: Test the active (or given) proxy with `CONNECT`, or the direct route when there is no proxy. Exit code 1 on failure.
@@ -457,8 +456,12 @@ Switch between proxy profiles (e.g. office proxy vs. direct) in one command. Wri
   - `undo`: Restore the state saved before the last apply.
   - `doctor [--fix-msix]`: Check (and fix) the proxy Claude Desktop sees inside its MSIX package.
   - `ssh-setup`: One-time `Include` setup in `~/.ssh/config` (backup saved as `config.bak-<timestamp>`).
+  - `clean [-f]`: Remove every proxy setting px knows about and return to `none`: User env `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY` / `ALL_PROXY`, the SSH file (and the old `change-proxy.conf`), git `--global` `http.proxy` / `https.proxy`, and `proxy` / `https-proxy` in `~/.npmrc`. Lists everything first and asks (`-f` skips). Machine env, the Windows system proxy and Claude Desktop's MSIX hive are only reported.
   - `init`: Create `configs/proxies.json` from the current User env.
-  - `env <pwsh|cmd|bash> [profile]`: Print set-commands for the active (or given) profile, e.g. `eval "$(change-proxy env bash)"`.
+  - `edit`: Open `configs/proxies.json` in `$VISUAL` / `$EDITOR` (then git `core.editor`, then Notepad), creating it from a template if missing, and validate it after the editor closes. Use a waiting editor command such as `code --wait`.
+  - `env`: Load the active User env proxy into the current PowerShell or cmd session (after `px set` in another terminal).
+  - `env doctor`: Compare the current terminal's proxy env with User env and test the proxy it uses. Exit code 1 when stale or unreachable.
+  - `env <pwsh|cmd|bash> [profile]`: Print set-commands for the active (or given) profile, e.g. `eval "$(px env bash)"`.
 
 ---
 

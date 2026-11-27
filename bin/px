@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PY_SCRIPT="$SCRIPT_DIR/../src/proxy/change-proxy.py"
+PY_SCRIPT="$SCRIPT_DIR/../src/proxy/px.py"
 
 # Plain python first: stdlib only, and `uv run` in this repo may try to sync the
 # project over the network, which is broken exactly when the proxy is wrong.

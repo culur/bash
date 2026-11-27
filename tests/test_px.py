@@ -1,4 +1,4 @@
-"""Unit tests for src/proxy/change-proxy.py. No registry, network or ~/.ssh access.
+"""Unit tests for src/proxy/px.py. No registry, network or ~/.ssh access.
 
 Run: python -m unittest discover -s tests
 """
@@ -15,8 +15,8 @@ from pathlib import Path
 from typing import Any, ClassVar
 from unittest import mock
 
-SRC = Path(__file__).resolve().parent.parent / "src" / "proxy" / "change-proxy.py"
-_spec = importlib.util.spec_from_file_location("change_proxy", SRC)
+SRC = Path(__file__).resolve().parent.parent / "src" / "proxy" / "px.py"
+_spec = importlib.util.spec_from_file_location("px", SRC)
 cp = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(cp)
 
@@ -104,12 +104,12 @@ class GuardTest(unittest.TestCase):
             mock.patch.dict(os.environ, {"CLAUDECODE": "1"}),
             self.assertRaises(cp.ProxyError),
         ):
-            cp.guard_agent("change-proxy x")
+            cp.guard_agent("px x")
 
     def test_normal_shell_passes(self):
         env = {k: v for k, v in os.environ.items() if k not in cp.AGENT_VARS}
         with mock.patch.dict(os.environ, env, clear=True):
-            cp.guard_agent("change-proxy x")
+            cp.guard_agent("px x")
 
 
 class ProfileTest(unittest.TestCase):
@@ -155,9 +155,7 @@ class SshTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         root = Path(self.tmp.name)
-        self.ssh = cp.SshTarget(
-            root / "config", root / "config.d" / "change-proxy.conf"
-        )
+        self.ssh = cp.SshTarget(root / "config", root / "config.d" / "px.conf")
         self.p = profile(
             http_proxy="http://10.0.0.1:3128",
             ssh_proxy_hosts=["github.com", "ssh.dev.azure.com"],
@@ -199,6 +197,63 @@ class SshTest(unittest.TestCase):
         self.assertEqual(
             list(self.ssh.managed.parent.iterdir()), []
         )  # no temp leftovers
+
+
+class OldIncludeTest(unittest.TestCase):
+    def test_preflight_rejects_old_include(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ssh = cp.SshTarget(Path(tmp) / "config", Path(tmp) / "px.conf")
+            ssh.config.write_text(f"{cp.OLD_SSH_INCLUDE}\n\nHost x\n", encoding="utf-8")
+            with self.assertRaises(cp.ProxyError):
+                ssh.preflight("")
+
+    def test_drop_lines(self):
+        text = f"{cp.OLD_SSH_INCLUDE}\n\n# GitHub\nHost x\n"
+        self.assertEqual(cp.drop_lines(text, cp.OLD_SSH_INCLUDE), "# GitHub\nHost x\n")
+
+
+class EditorTest(unittest.TestCase):
+    def test_visual_wins_and_args_split(self):
+        env = {"VISUAL": "code --wait", "EDITOR": "vim"}
+        with mock.patch.dict(os.environ, env):
+            self.assertEqual(cp.editor_command(), ["code", "--wait"])
+
+    def test_editor_when_no_visual(self):
+        env = {k: v for k, v in os.environ.items() if k != "VISUAL"}
+        env["EDITOR"] = "nano"
+        with mock.patch.dict(os.environ, env, clear=True):
+            self.assertEqual(cp.editor_command(), ["nano"])
+
+
+class NpmProxyTest(unittest.TestCase):
+    def test_finds_only_proxy_keys(self):
+        text = "registry=https://r\nproxy=http://p:1\nhttps-proxy = http://p:1\nstrict-ssl=false\n"
+        self.assertEqual(
+            cp.npm_proxy_lines(text), ["proxy=http://p:1", "https-proxy = http://p:1"]
+        )
+
+
+class OverrideDiffTest(unittest.TestCase):
+    def base(self, **kw):
+        d = {"enabled": False, "server": "", "override": "", "pac": ""}
+        d.update(kw)
+        return d
+
+    def test_override_without_server_is_ignored(self):
+        real = self.base(override="<local>")
+        self.assertEqual(cp.classify_msix_diff(real, self.base()), ([], []))
+
+    def test_leftover_server_is_stale(self):
+        real = self.base(server="10.0.0.1:3128", override="<local>")
+        self.assertEqual(
+            cp.classify_msix_diff(real, self.base()),
+            ([], ["ProxyServer", "ProxyOverride"]),
+        )
+
+    def test_package_value_is_shadow(self):
+        pkg = self.base(enabled=True, server="10.0.0.1:3128")
+        shadow, _ = cp.classify_msix_diff(self.base(), pkg)
+        self.assertEqual(shadow, ["ProxyEnable", "ProxyServer"])
 
 
 class LegacyBlockTest(unittest.TestCase):

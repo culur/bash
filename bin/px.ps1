@@ -1,8 +1,8 @@
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$ScriptPath = Join-Path $ScriptDir "..\src\proxy\change-proxy.py"
+$ScriptPath = Join-Path $ScriptDir "..\src\proxy\px.py"
 
 # The Python child cannot change this sessions env; it writes set-commands here instead.
-$SessionFile = Join-Path ([IO.Path]::GetTempPath()) "change-proxy-$PID-$(Get-Random).ps1"
+$SessionFile = Join-Path ([IO.Path]::GetTempPath()) "px-$PID-$(Get-Random).ps1"
 $env:CHANGE_PROXY_SESSION_FILE = $SessionFile
 $env:CHANGE_PROXY_SESSION_SHELL = "pwsh"
 
