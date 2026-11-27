@@ -428,6 +428,8 @@ Switch between proxy profiles (e.g. office proxy vs. direct) in one command. Wri
 
 - **Limitation:** Already running processes (VS Code, Claude desktop, MCP servers, other terminals) keep their old environment. Close and reopen them to pick up the new proxy.
 
+- **Proxy channels per tool:** Which tool reads the proxy from where (User env, SSH, Claude Desktop flags, system proxy) and what is not covered: [docs/change-proxy-channels.md](docs/change-proxy-channels.md).
+
 - **Profile schema (`configs/proxies.json`):**
 
   ```json

@@ -12,6 +12,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from typing import Any, ClassVar
 from unittest import mock
 
 SRC = Path(__file__).resolve().parent.parent / "src" / "proxy" / "change-proxy.py"
@@ -227,6 +228,54 @@ class SnapshotTest(unittest.TestCase):
             path = cp.save_snapshot({"profile": "x"})
             self.assertEqual(len(list(Path(tmp).glob("*.json"))), cp.SNAPSHOT_KEEP)
             self.assertEqual(cp.latest_snapshot(), path)
+
+
+class MsixDiffTest(unittest.TestCase):
+    REAL_OFF: ClassVar[dict[str, Any]] = {
+        "enabled": False,
+        "server": "h:3128",
+        "override": "<local>",
+        "pac": "",
+    }
+
+    def test_package_cleaner_than_real_is_stale_not_shadow(self):
+        pkg = {"enabled": False, "server": "", "override": "", "pac": ""}
+        self.assertEqual(
+            cp.classify_msix_diff(self.REAL_OFF, pkg),
+            ([], ["ProxyServer", "ProxyOverride"]),
+        )
+
+    def test_package_own_value_is_shadow(self):
+        real = {"enabled": False, "server": "", "override": "", "pac": ""}
+        pkg = {"enabled": True, "server": "h:3128", "override": "", "pac": ""}
+        self.assertEqual(
+            cp.classify_msix_diff(real, pkg), (["ProxyEnable", "ProxyServer"], [])
+        )
+
+    def test_package_hiding_enabled_proxy_is_shadow(self):
+        real = {**self.REAL_OFF, "enabled": True}
+        pkg = {"enabled": False, "server": "", "override": "", "pac": ""}
+        shadow, stale = cp.classify_msix_diff(real, pkg)
+        self.assertEqual(shadow, ["ProxyEnable", "ProxyServer", "ProxyOverride"])
+        self.assertEqual(stale, [])
+
+
+class ClaudeLaunchFlagsTest(unittest.TestCase):
+    def test_bypass_list_maps_no_proxy(self):
+        self.assertEqual(
+            cp.chromium_bypass(["localhost", "::1", ".bsr.com.vn", "192.168.0.0/16"]),
+            "localhost;[::1];*.bsr.com.vn;192.168.0.0/16;<local>",
+        )
+
+    def test_proxy_profile_gets_flags(self):
+        p = profile(http_proxy="http://h:3128", no_proxy=[".corp"])
+        self.assertEqual(
+            cp.claude_launch_flags(p),
+            "--proxy-server=http://h:3128 --proxy-bypass-list=*.corp;<local>",
+        )
+
+    def test_none_profile_starts_normally(self):
+        self.assertEqual(cp.claude_launch_flags(cp.builtin_none()), "")
 
 
 if __name__ == "__main__":

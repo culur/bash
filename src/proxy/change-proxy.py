@@ -48,7 +48,7 @@ CONFIGS_DIR = REPO_ROOT / "configs"
 PROXIES_FILE = CONFIGS_DIR / "proxies.json"
 
 NONE_PROFILE = "none"
-SUBCOMMANDS = {"env", "undo", "doctor", "ssh-setup", "init"}
+SUBCOMMANDS = {"env", "undo", "doctor", "restart", "ssh-setup", "init"}
 RESERVED_NAMES = {NONE_PROFILE} | SUBCOMMANDS
 ENV_KEYS = ("HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY")
 TEST_TARGET = ("github.com", 443)
@@ -709,6 +709,40 @@ def run_in_claude_package(inner: str, timeout: float = 15.0) -> tuple[str, bool,
     raise ProxyError("Hết thời gian chờ kết quả từ package Claude.")
 
 
+MSIX_FIELDS = (
+    ("enabled", "ProxyEnable"),
+    ("server", "ProxyServer"),
+    ("override", "ProxyOverride"),
+    ("pac", "AutoConfigURL"),
+)
+
+
+def classify_msix_diff(
+    real: dict[str, Any], pkg: dict[str, Any]
+) -> tuple[list[str], list[str]]:
+    """Split differing values into (shadow, stale).
+
+    shadow: the package hive holds its own value, or hides a proxy the user has
+    enabled, so Claude Desktop does not follow the real settings.
+    stale: the value is left only in the real hive while the proxy is off; the
+    package is already cleaner, so there is nothing to fix inside it.
+    """
+    shadow: list[str] = []
+    stale: list[str] = []
+    for field, reg_name in MSIX_FIELDS:
+        a, b = (
+            str(int(bool(v))) if field == "enabled" else str(v or "")
+            for v in (real[field], pkg.get(field))
+        )
+        if a == b:
+            continue
+        if pkg.get(field) or real["enabled"]:
+            shadow.append(reg_name)
+        else:
+            stale.append(reg_name)
+    return shadow, stale
+
+
 def cmd_doctor(fix: bool) -> int:
     _require_windows()
     real = read_system_proxy()
@@ -718,24 +752,19 @@ def cmd_doctor(fix: bool) -> int:
     except json.JSONDecodeError as exc:
         raise ProxyError(f"Kết quả trong package không đọc được: {text}") from exc
 
-    fields = (
-        ("enabled", "ProxyEnable"),
-        ("server", "ProxyServer"),
-        ("override", "ProxyOverride"),
-        ("pac", "AutoConfigURL"),
-    )
+    diff, stale = classify_msix_diff(real, pkg)
     print(f"{BOLD}Windows system proxy:{RESET} HKCU thật vs view của {family}")
-    diff: list[str] = []
-    for field, reg_name in fields:
+    for field, reg_name in MSIX_FIELDS:
         a, b = (
             str(int(bool(v))) if field == "enabled" else str(v or "")
             for v in (real[field], pkg.get(field))
         )
-        same = a == b
-        mark = "" if same else f"  {BOLD_RED}≠ bị che (shadow){RESET}"
+        mark = ""
+        if reg_name in diff:
+            mark = f"  {BOLD_RED}≠ bị che (shadow){RESET}"
+        elif reg_name in stale:
+            mark = f"  {DIM}≠ chỉ còn sót ở HKCU thật{RESET}"
         print(f"  {reg_name:<14} thật={fmt(a)}  package={fmt(b)}{mark}")
-        if not same:
-            diff.append(reg_name)
     flags = pkg.get("flags")
     if flags is not None:
         print(
@@ -744,8 +773,14 @@ def cmd_doctor(fix: bool) -> int:
 
     if not diff:
         print(
-            f"\n{GREEN}✔ Claude Desktop thấy đúng proxy hệ thống như HKCU thật.{RESET}"
+            f"\n{GREEN}✔ Hive MSIX của Claude Desktop không che proxy hệ thống.{RESET}"
         )
+        if stale:
+            print(
+                f"  HKCU thật còn sót {', '.join(stale)} dù proxy đang tắt; "
+                "Claude Desktop không dùng.\n"
+                f"  Muốn dọn: xóa ô Address/exceptions trong Settings ({SETTINGS_HINT})."
+            )
         return 0
     print(
         f"\n{BOLD_RED}✖ Hive MSIX của Claude Desktop đang che {', '.join(diff)}.{RESET}\n"
@@ -824,6 +859,60 @@ def write_session_file(values: dict[str, str]) -> bool:
 
 def fmt(value: str) -> str:
     return value if value else f"{DIM}<unset>{RESET}"
+
+
+# --------------------------------------------------------------------------- #
+# Claude Desktop restart
+# --------------------------------------------------------------------------- #
+CLAUDE_STOP_TIMEOUT = 15
+
+# Kills only processes under the package's install dir, so Claude Code CLI
+# (also claude.exe) keeps running. /T takes the app's children with it.
+_CLAUDE_RESTART = r"""
+$ErrorActionPreference = 'Stop'
+$pkg = Get-AppxPackage -Name 'Claude*' | Where-Object { $_.SignatureKind -ne 'System' } | Select-Object -First 1
+if (-not $pkg) { 'no-package'; exit 0 }
+$appId = ((Get-AppxPackageManifest $pkg).Package.Applications.Application | Select-Object -First 1).Id
+$exe = Join-Path $pkg.InstallLocation 'app\Claude.exe'
+function Get-ClaudeDesktop { @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$($pkg.InstallLocation)\*" }) }
+$procs = Get-ClaudeDesktop
+foreach ($p in $procs) { & taskkill.exe /F /T /PID $p.Id 2>&1 | Out-Null }
+$deadline = (Get-Date).AddSeconds(__TIMEOUT__)
+while ((Get-ClaudeDesktop).Count -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 300 }
+if ((Get-ClaudeDesktop).Count) { 'still-running'; exit 0 }
+$flags = '__FLAGS__'
+if ($flags) {
+  Invoke-CommandInDesktopPackage -PackageFamilyName $pkg.PackageFamilyName -AppId $appId -Command $exe -Args $flags
+} else {
+  Start-Process "shell:AppsFolder\$($pkg.PackageFamilyName)!$appId"
+}
+"ok|$($procs.Count)"
+"""
+
+
+def chromium_bypass(no_proxy: list[str]) -> str:
+    """NO_PROXY entries → Chromium --proxy-bypass-list (';'-separated)."""
+    rules: list[str] = []
+    for item in no_proxy:
+        if item.startswith("."):
+            item = f"*{item}"
+        elif ":" in item and not item.startswith("["):
+            item = f"[{item}]"  # IPv6 literal
+        rules.append(item)
+    rules.append("<local>")
+    return ";".join(dict.fromkeys(rules))
+
+
+def claude_launch_flags(profile: dict[str, Any]) -> str:
+    """Chromium flags for Claude Desktop; empty means a normal (direct) start.
+
+    Electron ignores HTTP(S)_PROXY on Windows and reads only the system proxy,
+    which change-proxy never writes, so the proxy goes in as a command-line flag.
+    """
+    url = profile["https_proxy"] or profile["http_proxy"]
+    if not url:
+        return ""
+    return f"--proxy-server={url} --proxy-bypass-list={chromium_bypass(profile['no_proxy'])}"
 
 
 # --------------------------------------------------------------------------- #
@@ -1006,8 +1095,8 @@ def cmd_apply(name: str, force: bool) -> int:
             f'{DIM}Session hiện tại chưa đổi. Git Bash: eval "$(change-proxy env bash)".{RESET}'
         )
     print(
-        f"{DIM}App/terminal đang chạy (VS Code, Claude desktop, MCP server...) phải đóng hẳn và mở lại. "
-        f"Claude Desktop vẫn mất kết nối: change-proxy doctor.{RESET}"
+        f"{DIM}App/terminal đang chạy (VS Code, MCP server...) phải đóng hẳn và mở lại. "
+        f"Claude Desktop: change-proxy restart.{RESET}"
     )
     return 0
 
@@ -1031,6 +1120,59 @@ def cmd_undo() -> int:
         print(f"  {k:<12}= {fmt(env_values[k])}")
     for target, note in notes:
         print(f"  {target:<12}: {note}")
+    return 0
+
+
+def cmd_restart() -> int:
+    """Quit Claude Desktop (tray included) and start it with the active profile."""
+    _require_windows()
+    guard_agent("change-proxy restart")
+    profiles = load_profiles()
+    active = match_active(profiles, EnvTarget().read(), SshTarget().read())
+    if active is None:
+        raise ProxyError(
+            "Trạng thái hiện tại không khớp profile nào. Chạy 'change-proxy <profile>' trước."
+        )
+    flags = claude_launch_flags(find_profile(profiles, active))
+    script = _CLAUDE_RESTART.replace("__TIMEOUT__", str(CLAUDE_STOP_TIMEOUT)).replace(
+        "__FLAGS__", flags.replace("'", "''")
+    )
+    proc = subprocess.run(
+        [
+            "powershell.exe",
+            "-NoProfile",
+            "-NonInteractive",
+            "-EncodedCommand",
+            _encode_ps(script),
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=CLAUDE_STOP_TIMEOUT + 45,
+    )
+    lines = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
+    last = lines[-1] if lines else ""
+    if last == "no-package":
+        raise ProxyError("Không tìm thấy Claude Desktop (MSIX) trên máy.")
+    if last == "still-running":
+        raise ProxyError(
+            f"Claude Desktop vẫn chạy sau {CLAUDE_STOP_TIMEOUT}s, chưa mở lại. Thử lại hoặc đóng bằng Task Manager."
+        )
+    if proc.returncode != 0 or not last.startswith("ok|"):
+        raise ProxyError(
+            f"Không khởi động lại được Claude Desktop: {proc.stderr.strip() or last}"
+        )
+
+    killed = last.partition("|")[2]
+    print(
+        f"{BOLD_GREEN}✔ Đã khởi động lại Claude Desktop (đóng {killed} process).{RESET}"
+    )
+    print(f"  Profile : {active}")
+    print(f"  Proxy   : {flags or f'{DIM}direct (mở bình thường){RESET}'}")
+    print(
+        f"{DIM}  Kiểm tra: dòng [bootPreconnect] mới nhất trong "
+        f"%LOCALAPPDATA%\\Claude\\logs\\main.log ghi (proxied) hoặc (direct).{RESET}"
+    )
     return 0
 
 
@@ -1101,7 +1243,7 @@ def main() -> None:
     parser.add_argument(
         "args",
         nargs="*",
-        help="<profile> | env <pwsh|cmd|bash> [profile] | undo | doctor | ssh-setup | init",
+        help="<profile> | env <pwsh|cmd|bash> [profile] | undo | doctor | restart | ssh-setup | init",
     )
     parser.add_argument("-l", "--list", action="store_true", help="Liệt kê profile.")
     parser.add_argument(
@@ -1143,6 +1285,7 @@ def main() -> None:
             handlers = {
                 "undo": cmd_undo,
                 "doctor": lambda: cmd_doctor(ns.fix_msix),
+                "restart": cmd_restart,
                 "ssh-setup": cmd_ssh_setup,
                 "init": cmd_init,
             }
@@ -1152,7 +1295,7 @@ def main() -> None:
         elif not ns.args:
             cmd_list()
             print(
-                f"\n{DIM}Dùng: change-proxy <profile> | -c | -t [profile] | undo | doctor | env <shell>{RESET}"
+                f"\n{DIM}Dùng: change-proxy <profile> | -c | -t [profile] | undo | doctor | restart | env <shell>{RESET}"
             )
         else:
             parser.error("Chỉ nhận một tên profile.")
